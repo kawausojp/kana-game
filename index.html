@@ -1397,7 +1397,7 @@ function animCount(id,from,to,dur){
 
 // ===== FIREBASE SETUP =====
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, collection, doc, setDoc, getDoc, getDocs, query, orderBy, limit, where, startAfter } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, collection, doc, setDoc, getDoc, getDocs, query, orderBy, limit, where, startAfter, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-analytics.js";
 import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
@@ -1471,7 +1471,9 @@ async function saveScore(){
       streak: maxStreak, mode,
       diff: difficulty,
       date: new Date().toLocaleDateString('zh-TW'),
-      timestamp: Date.now()
+      // 由伺服器蓋時間戳。用 Date.now() 的話寫入時間可以隨便竄改，
+      // rules 也就無從驗證。這個欄位目前沒有被讀取或排序，換型別是安全的。
+      timestamp: serverTimestamp()
     });
     savedPlayerName = name;
     localStorage.setItem('kanaPlayerName', name);

@@ -7,22 +7,47 @@ service cloud.firestore {
   match /databases/{database}/documents {
     match /leaderboard/{docId} {
 
-      // 排行榜是公開的
-      allow read: if true;
+      // 排行榜是公開的，但要把 read 拆成 get / list：
+      // 原本一句 `allow read: if true` 等於允許任何人一次撈走整個 collection，
+      // 反覆呼叫就能燒掉每日讀取配額。
+      // 單筆讀取（saveScore 檢查自己舊紀錄時用）不需要限制。
+      allow get: if true;
+      // 前端分頁一次只抓 LB_PAGE=15 筆，上限開到 50 留調整空間。
+      // 沒帶 limit 的查詢會被擋下。
+      allow list: if request.query.limit <= 50;
+
+      // 單局理論最高分上限。
+      // 依 index.html 的 DIFF（normal 10/5、hard 15/8、blitz 20/12）、
+      // QUESTION_LIMIT=40、每題後強制等待 900ms、以及各難度的總時限推算：
+      //   normal 60s → 40 題 → 770
+      //   hard   45s → 40 題 → 1192
+      //   blitz  25s → 28 題 → 1160（被時限卡住，不是被題數）
+      // 這裡各留一點餘裕吸收計時器誤差。改動 DIFF 或 QUESTION_LIMIT 時要同步更新。
+      function scoreCap(diff) {
+        return diff == 'normal' ? 800 : 1250;
+      }
 
       // 欄位白名單 + 型別/範圍檢查。
       // hasOnly 很重要：不加的話任何人都能塞任意欄位進來灌爆文件。
+      // 型別一律用 int：前端送的分數、正確率、連擊都是整數，
+      // 用 is number 會放行 1e300 或 NaN 之類的浮點垃圾。
       function valid(d) {
         return d.keys().hasOnly(['uid','name','score','acc','streak','mode','diff','date','timestamp'])
           && d.uid is string
           && d.name is string && d.name.size() >= 1 && d.name.size() <= 20
-          && d.score is number && d.score >= 0 && d.score <= 5000
-          && d.acc is number && d.acc >= 0 && d.acc <= 100
-          && d.streak is number && d.streak >= 0 && d.streak <= 500
+          // diff 要先驗過，下面的 scoreCap() 才有意義
           && d.diff in ['normal','hard','blitz']
           && d.mode in ['hiragana_seion','hiragana_dakuten','hiragana_youon','hiragana_all',
                         'katakana_seion','katakana_dakuten','katakana_youon','katakana_all']
-          && d.timestamp is number;
+          && d.score is int && d.score >= 0 && d.score <= scoreCap(d.diff)
+          && d.acc is int && d.acc >= 0 && d.acc <= 100
+          && d.streak is int && d.streak >= 0 && d.streak <= 40
+          // date 只是顯示用的 zh-TW 日期字串（如 "2026/8/10"）。
+          // 原本只列在 hasOnly 沒驗型別，等於留了一個可塞大字串的欄位。
+          && d.date is string && d.date.size() <= 12
+          // 前端改送 serverTimestamp()，這裡要求它等於伺服器收件時間，
+          // 客戶端因此無法竄改寫入時間。
+          && d.timestamp == request.time;
       }
 
       // 必須已登入，資料裡的 uid 要等於自己的 uid，
