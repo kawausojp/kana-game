@@ -1333,14 +1333,38 @@ function updateHUD(){
   document.getElementById('timerBar').style.background=pct<25?'linear-gradient(90deg,var(--coral),#ff9f43)':pct<50?'linear-gradient(90deg,var(--yuzu),var(--sakura))':'linear-gradient(90deg,var(--matcha),var(--sakura))';
 }
 
+let lastTickAt = 0;     // 上一次扣秒的時間
+let pausedRemain = 0;   // 暫停當下，距離下一次扣秒還剩幾毫秒
+
+function tick(){
+  timerVal--;
+  lastTickAt = performance.now();
+  updateHUD();
+  if(timerVal<=5&&timerVal>0)sfxTick();
+  if(timerVal<=0){ clearInterval(timerInterval); endGame(); }
+}
+
 function startTimer(){
   clearInterval(timerInterval);
-  timerInterval=setInterval(()=>{
-    timerVal--;
-    updateHUD();
-    if(timerVal<=5&&timerVal>0)sfxTick();
-    if(timerVal<=0){ clearInterval(timerInterval); endGame(); }
-  },1000);
+  lastTickAt = performance.now();
+  timerInterval=setInterval(tick,1000);
+}
+
+// 暫停／繼續要保留「這一秒已經走了多少」。
+// 若繼續時直接重開 1000ms 的 interval，玩家連按 Esc 開關彈窗就能讓時間永遠不減。
+function pauseTimer(){
+  clearInterval(timerInterval);
+  pausedRemain = Math.max(0, 1000 - (performance.now() - lastTickAt));
+}
+function resumeTimer(){
+  clearInterval(timerInterval);
+  // 把 lastTickAt 往回推，讓暫停期間不算進「這一秒已經走掉的時間」
+  lastTickAt = performance.now() - (1000 - pausedRemain);
+  // setTimeout 與 setInterval 共用同一組 id，endGame 等處的 clearInterval 一樣清得掉
+  timerInterval = setTimeout(()=>{
+    tick();
+    if(!gameOver) timerInterval = setInterval(tick,1000);
+  }, pausedRemain);
 }
 
 function flashScreen(cls){
@@ -1349,19 +1373,34 @@ function flashScreen(cls){
   setTimeout(()=>f.classList.remove('show'),300);
 }
 
-function quitGame(){
+// 離開確認期間暫停計時。原本計時照跑：玩家按「繼續冒險」回來時間已被吃掉，
+// 甚至可能彈窗還開著就計時歸零，結算畫面被壓在彈窗底下。
+function openQuitModal(){
   const modal = document.getElementById('quitModal');
+  if(gameOver || modal.classList.contains('show')) return;
+  pauseTimer();
   modal.classList.add('show');
+}
+function closeQuitModal(){
+  const modal = document.getElementById('quitModal');
+  if(!modal.classList.contains('show')) return;
+  modal.classList.remove('show');
+  if(!gameOver) resumeTimer();
 }
 
 // ===== END GAME =====
 function endGame(){
   if(gameOver) return;   // 計時歸零與手動結束可能同時觸發，只跑一次
   gameOver = true;
+  // 答完最後一題的 900ms 內若打開了離開確認，結算時要把它收掉
+  document.getElementById('quitModal').classList.remove('show');
   clearInterval(timerInterval);
   clearTimeout(nextQTimer);
   showScreen('resultScreen');
   const acc=total>0?Math.round(correct/total*100):0;
+  // 把這一局的成績凍結起來交給 saveScore。saveScore 要等網路，
+  // 若直接讀全域的 score，玩家在等待期間按「再玩一次」就會被歸零後才存。
+  lastResult = { score, acc, streak:maxStreak, mode:`${selectedKana}_${selectedStage}`, diff:difficulty };
   document.getElementById('rScore').textContent=score;
   document.getElementById('rAcc').textContent=acc+'%';
   document.getElementById('rStreak').textContent=maxStreak;
@@ -1432,22 +1471,33 @@ const authReady = new Promise(resolve => {
 // ===== LEADERBOARD =====
 // 記住玩家名字，結算時自動帶入
 let savedPlayerName = '';
+let lastResult = null;   // 最近一局的成績快照，由 endGame 建立
 
 async function saveScore(){
   const nameInput = document.getElementById('playerName');
   // 去除控制字元並限長。maxlength 只是 DOM 屬性，繞得過去。
   const raw = (nameInput.value || savedPlayerName || '匿名冒險家');
-  const name = raw.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,12) || '匿名冒險家';
+  // 截 12 個 UTF-16 單位：rules 的 name.size() 也是用 UTF-16 算（上限 20），
+  // 所以不能改成「按字數」截——12 個 emoji 就是 24 單位，會被 rules 擋掉。
+  // 截完若尾巴剩半個 emoji（落單的高位代理字元），去掉以免變成亂碼。
+  const name = raw.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,12)
+                  .replace(/[\uD800-\uDBFF]$/,'') || '匿名冒險家';
+  const r = lastResult;
+  if(!r) return;
   const saveBtn = document.querySelector('.save-btn');
-  saveBtn.textContent = '儲存中...';
-  saveBtn.disabled = true;
+  // 存檔完成時若玩家已經在下一局的結算畫面，就別去改那顆按鈕的字
+  const setBtn = (text, disabled) => {
+    if(r !== lastResult) return;
+    saveBtn.textContent = text;
+    saveBtn.disabled = disabled;
+  };
+  setBtn('儲存中...', true);
 
-  const mode = `${selectedKana}_${selectedStage}`;
+  const mode = r.mode;
 
   const user = await authReady;
   if(!user){
-    saveBtn.textContent = '❌ 無法驗證身分，請重整';
-    saveBtn.disabled = false;
+    setBtn('❌ 無法驗證身分，請重整', false);
     return;
   }
 
@@ -1459,17 +1509,19 @@ async function saveScore(){
     const entryRef = doc(db, 'leaderboard', docId);
     const existing = await getDoc(entryRef);
 
-    if(existing.exists() && existing.data().score >= score){
-      saveBtn.textContent = `✅ 已是最高分！(${existing.data().score}分)`;
+    if(existing.exists() && existing.data().score >= r.score){
+      setBtn(`✅ 已是最高分！(${existing.data().score}分)`, true);
       return;
     }
 
     await setDoc(entryRef, {
       uid: user.uid,
-      name, score,
-      acc: total > 0 ? Math.round(correct / total * 100) : 0,
-      streak: maxStreak, mode,
-      diff: difficulty,
+      name,
+      score: r.score,
+      acc: r.acc,
+      streak: r.streak,
+      mode,
+      diff: r.diff,
       date: new Date().toLocaleDateString('zh-TW'),
       // 由伺服器蓋時間戳。用 Date.now() 的話寫入時間可以隨便竄改，
       // rules 也就無從驗證。這個欄位目前沒有被讀取或排序，換型別是安全的。
@@ -1477,11 +1529,10 @@ async function saveScore(){
     });
     savedPlayerName = name;
     localStorage.setItem('kanaPlayerName', name);
-    saveBtn.textContent = '✅ 排行榜更新！';
+    setBtn('✅ 排行榜更新！', true);
   } catch(e) {
     console.error(e);
-    saveBtn.textContent = '❌ 儲存失敗';
-    saveBtn.disabled = false;
+    setBtn('❌ 儲存失敗', false);
   }
 }
 
@@ -1502,6 +1553,8 @@ let lbLastDoc = null;
 let lbLoading = false;
 let lbHasMore = true;
 let lbRankOffset = 0;
+let lbGen = 0;        // 每次切換篩選 +1，用來丟掉切換前還在路上的查詢結果
+let lbFadeTimer = null;   // 切換時的淡出→重建計時器
 const LB_PAGE = 15;
 
 async function showLeaderboard(){
@@ -1511,10 +1564,13 @@ async function showLeaderboard(){
 
 function renderLB(kana='hiragana', stage='seion'){
   lbCurrentFilter = `${kana}_${stage}`;
+  lbGen++;
   lbLastDoc = null;
   lbHasMore = true;
   lbRankOffset = 0;
-  lbLoading = false;
+  // 淡出的 180ms 內先鎖住：這段期間的捲動事件若觸發載入，
+  // 資料會塞進馬上要被清掉的列表，第一頁就消失、名次全部偏移。
+  lbLoading = true;
 
   const list = document.getElementById('lbList');
   const filterEl = document.getElementById('lbFilter');
@@ -1523,7 +1579,11 @@ function renderLB(kana='hiragana', stage='seion'){
   const fadeEls = [filterEl, list];
   fadeEls.forEach(el => { el.style.transition = 'opacity .18s ease'; el.style.opacity = '0'; });
 
-  setTimeout(() => {
+  // 連續快速切換時，上一次還沒執行的重建要取消。
+  // 否則好幾個重建排隊執行，後面的會沿用前面載入留下的分頁游標，
+  // 直接從第二頁開始顯示，第一頁整個不見。
+  clearTimeout(lbFadeTimer);
+  lbFadeTimer = setTimeout(() => {
     list.innerHTML = '';
 
   // filter UI
@@ -1572,6 +1632,7 @@ function renderLB(kana='hiragana', stage='seion'){
     document.head.appendChild(s);
   }
 
+  lbLoading = false;
   loadMoreLB();
 
   const screen = document.getElementById('lbScreen');
@@ -1587,6 +1648,7 @@ function renderLB(kana='hiragana', stage='seion'){
 async function loadMoreLB(){
   if(lbLoading || !lbHasMore) return;
   lbLoading = true;
+  const gen = lbGen;
 
   const list = document.getElementById('lbList');
 
@@ -1599,6 +1661,9 @@ async function loadMoreLB(){
     }
 
     const snapshot = await getDocs(q);
+    // 等待期間使用者切換了篩選：這批是舊篩選的資料，丟掉。
+    // 不碰 lbLoading，那已經歸新的那一輪管。
+    if(gen !== lbGen) return;
     const loader = document.getElementById('lbLoader');
     if(loader) loader.remove();
 
@@ -1642,6 +1707,7 @@ async function loadMoreLB(){
     }
 
   } catch(e) {
+    if(gen !== lbGen) return;
     console.error(e);
     const loader = document.getElementById('lbLoader');
     if(loader) loader.remove();
@@ -1704,10 +1770,8 @@ document.getElementById('startBtn').addEventListener('click', startGame);
 document.getElementById('lbBtn').addEventListener('click', showLeaderboard);
 
 // Game screen
-document.getElementById('quitBtn').addEventListener('click', quitGame);
-document.getElementById('quitCancelBtn').addEventListener('click', ()=>{
-  document.getElementById('quitModal').classList.remove('show');
-});
+document.getElementById('quitBtn').addEventListener('click', openQuitModal);
+document.getElementById('quitCancelBtn').addEventListener('click', closeQuitModal);
 document.getElementById('quitConfirmBtn').addEventListener('click', ()=>{
   document.getElementById('quitModal').classList.remove('show');
   // 彈窗承諾「進度將不會被儲存」→ 中離就真的不進結算、不寫排行榜
@@ -1718,8 +1782,7 @@ document.getElementById('quitConfirmBtn').addEventListener('click', ()=>{
 });
 // 點擊遮罩也可關閉
 document.getElementById('quitModal').addEventListener('click', (e)=>{
-  if(e.target === document.getElementById('quitModal'))
-    document.getElementById('quitModal').classList.remove('show');
+  if(e.target === document.getElementById('quitModal')) closeQuitModal();
 });
 
 // 鍵盤操作：1〜4 選答案、Esc 叫出離開確認、Enter 在首頁開始
@@ -1731,12 +1794,14 @@ document.addEventListener('keydown', e=>{
   const quitModal = document.getElementById('quitModal');
 
   if(visible('gameScreen')){
+    const modalOpen = quitModal.classList.contains('show');
     if(e.key>='1' && e.key<='4'){
+      if(modalOpen) return;   // 彈窗開著時不能在底下偷答題
       const btn=document.querySelector(`.opt-btn[data-opt-index="${+e.key-1}"]`);
       if(btn && !btn.disabled){ e.preventDefault(); btn.click(); }
     } else if(e.key==='Escape'){
       e.preventDefault();
-      quitModal.classList.toggle('show');
+      modalOpen ? closeQuitModal() : openQuitModal();
     }
   } else if(visible('lbScreen') && e.key==='Escape'){
     e.preventDefault();
@@ -1751,6 +1816,14 @@ document.addEventListener('keydown', e=>{
 
 // Result screen
 document.getElementById('saveBtn').addEventListener('click', saveScore);
+// 名字欄按 Enter 直接儲存。
+// 注音／日文輸入法選字時按的 Enter 是「確認選字」，不能當成送出：
+// 一般瀏覽器看 isComposing；Safari 確認選字那一下 isComposing 已經是 false，要靠 keyCode 229 辨認。
+document.getElementById('playerName').addEventListener('keydown', e=>{
+  if(e.key!=='Enter' || e.isComposing || e.keyCode===229) return;
+  e.preventDefault();
+  if(!document.getElementById('saveBtn').disabled) saveScore();
+});
 document.getElementById('retryBtn').addEventListener('click', retryGame);
 document.getElementById('homeBtn2').addEventListener('click', goHome);
 

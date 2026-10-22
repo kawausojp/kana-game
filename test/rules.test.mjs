@@ -137,6 +137,23 @@ describe('建立紀錄', () => {
     await assertFails(setDoc(doc(asPlayer(), 'leaderboard', `${UID}_bogus`),
       entry({ mode: 'bogus' })));
   });
+
+  // 名字長度：rules 的 size() 算的是 UTF-16 單位，不是字數也不是位元組。
+  // 前端 saveScore() 截 12 個 UTF-16 單位，下面兩個案例就是前端能送出的最長名字，必須能存。
+  test('12 個中文字的名字可以存（前端上限）', async () => {
+    await assertSucceeds(setDoc(doc(asPlayer(), 'leaderboard', DOC_ID),
+      entry({ name: '一二三四五六七八九十甲乙' })));
+  });
+
+  test('6 個 emoji 的名字可以存（12 個 UTF-16 單位，前端上限）', async () => {
+    await assertSucceeds(setDoc(doc(asPlayer(), 'leaderboard', DOC_ID),
+      entry({ name: '😀'.repeat(6) })));
+  });
+
+  test('超過 20 個 UTF-16 單位的名字被擋', async () => {
+    await assertFails(setDoc(doc(asPlayer(), 'leaderboard', DOC_ID),
+      entry({ name: '😀'.repeat(11) })));
+  });
 });
 
 describe('更新紀錄', () => {

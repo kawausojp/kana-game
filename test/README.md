@@ -11,7 +11,7 @@ npm install        # 只需第一次
 npm test
 ```
 
-`npm test` 會起 Firestore 模擬器、跑完 23 個案例、再自己關掉。全綠才部署。
+`npm test` 會起 Firestore 模擬器、跑完 26 個案例、再自己關掉。全綠才部署。
 
 ## 需要 Java
 
@@ -32,6 +32,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 - **timestamp**：客戶端自己蓋時間要被擋，只接受 `serverTimestamp()`
 - **身分**：冒用他人 uid、docId 與 `uid_mode` 不符、未登入寫入，都要被擋
 - **欄位**：多塞欄位、`date` 塞大字串要被擋
+- **名字長度**：前端能送出的最長名字（12 個中文字、6 個 emoji）要能存；超過 20 個 UTF-16 單位要被擋
 - **更新**：只能往上刷新自己的紀錄，不能改低，不能刪除
 - **讀取**：單筆讀取開放；分頁查詢（limit 15）可讀；沒帶 limit 或 limit 過大的整包查詢要被擋
 
